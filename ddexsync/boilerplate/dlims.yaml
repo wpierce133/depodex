@@ -1,0 +1,26 @@
+Data Limitations:
+    Recorded Crash Events:
+        There are two types of Recorded Crash Events.  The first is the Non-Deployment Event.  A Non-Deployment Event records data but does not deploy the air bag(s).  It contains Pre -Crash and Crash data.  The SDM can store up to one Non-Deployment Event.  This event may be overwritten by another Non-Deployment Event.  This event will be cleared by the SDM, after approximately 250 ignition cycles.  This event can be overwritten by a second Deployment Event, referred to as a Deployment Level Event, if the Non-Deployment Event is not locked.   The data in the Non-Deployment Event file will be locked, if the Non-Deployment Event occurred within five seconds before a Deployment Event.  A locked Non Deployment Event cannot be overwritten or cleared by the SDM. The second type of SDM recorded crash event is the Deployment Event.  It also contains Pre-Crash and Crash data. The SDM can store up to two different Deployment Events, if they occur within five seconds of one another.  If a Deployment Level Event occurs within five seconds after the Deployment Event, the Deployment Level Event will overwrite any non-locked Non-Deployment Event.  Deployment Events cannot be overwritten or cleared by the SDM. Once the SDM has deployed an air bag, the SDM must be replaced.
+    Data:
+        - Pre-Crash Electronic Data Validity Check Status indicates “Data Invalid” if:
+            - The SDM receives a message with an “invalid” flag from the modul ending the pre-crash data
+            - No data is received from the module sending the pre -crash data
+            - No module present to send the pre-crash data
+
+        - Pre-Crash data is recorded asynchronously.  The 1.0 second Pre-crash data value (most recent recorded data point) is the data point last sampled before AE.  That is to say, the last data point may have been captured just before AE but no more than 1.0 second before AE.  All subsequent Pre-crash data values are referenced from this data point.
+        - SDM Recorded Vehicle Speed accuracy can be affected by various factors, including but not limited to the following:
+            - Significant changes in the tire’s rolling radius
+            - Final drive axle ratio changes
+            - Wheel lockup and wheel slip
+
+        - Event Recording Complete will indicate if data from the recorded event has been fully written to the SDM memory or if it has been interrupted and not fully written.
+        - SDM Recorded Vehicle Longitudinal Velocity Change reflects the change in longitudinal velocity that the sensing system experienced during the recorded portion of the event.  SDM Recorded Vehicle Longitudinal Velocity Change is the change in velocity during the recording time and is not the speed the vehicle was traveling before the event, and is also not the Barrier Equivalent Velocity.  For Deployment Events, the SDM will record 100 milliseconds of data after Deployment criteria is met and up t 0 milliseconds before Deployment criteria is met.  For Non-Deployment Events, the SDM can record up to the first 150 milliseconds of data after algorithm enable.   Velocity Change data is displayed in SAE sign convention.
+        - All data should be examined in conjunction with other available physical evidence from the vehicle and scene.
+        - If power to the SDM is lost during a crash event, all or part of the crash record may not be recorded.
+        - The Time between Non-Deployment to Deployment Events is displayed in seconds.  If the time between the two events is greater than five seconds, “N/A” is displayed in place of the time.
+    Hexadecimal Data:
+        - Data that the vehicle manufacturer has specified for data retrieval is shown in the hexadecimal data section of the CDR report.  The hexadecimal data section of the CDR report may contain data that is not translated by the CDR program. The control module contains additional data that is not retrievable by the CDR tool.
+        - All SDM recorded data is measured, calculated, and stored internally, except for the following:
+            - Vehicle Speed, Engine Speed, and Percent Throttle data are transmitted by the Powertrain Control Module (PCM), via the vehicle’s communication network, to the SDM.
+            - Brake Switch Circuit Status data is transmitted by either the ABS module or the PCM, via the vehicle’s communication network, to the SDM.  Depending on vehicle option content, the Brake Switch Circuit Status data may not be available.
+            - The SDM may obtain Belt Switch Circuit Status data a number of different ways, depending on the vehicle architecture. Some switches are wired directly to the SDM, while others may obtain the data from various vehicle control modules, via the vehicle’s communication network.

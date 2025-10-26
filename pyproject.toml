@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ddexsync"
+version = "0.2.0"
+description = "Deposition Data Extraction and Summarization."
+authors = [
+  { name = "William Pierce, P.E.", email = "wpierce@cgellc.net" }
+]
+dependencies = [
+  "python-dotenv",
+  "pydantic",
+  "fuzzywuzzy",
+  "python-dateutil",
+  "pdfminer.six",
+  "openpyxl",
+  "pillow",
+  "PyPDF2",
+  "pytesseract",
+  "ocrmypdf",
+  "docxtpl",
+  "openai",
+  "email-validator",
+  "pypandoc",
+  "python-docx",
+  "nltk",
+  "python-Levenshtein"
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+exclude = ["tests*", "docs*"]
+
+[tool.setuptools.package-data]
+ddexsync = ["templates/*.docx"]
