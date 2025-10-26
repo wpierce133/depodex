@@ -19,6 +19,42 @@ from pydantic import Field, computed_field, field_validator
 # PATTERN = re.compile(r"(?P<lined>((?P<line_indent>((?P<time>(?P<hr>(?:[0-1]?[0-9]|2[0-3]))\:(?P<min>[0-5][0-9])(?::(?P<sec>[0-5][0-9])))(?:[\s\·]+))*((?P<page_line>1[0-9]|2[0-5]|[1-9])(?:[\s\·]+|$)))((?P<exam>(?:[^QA]*E[\s\-.]*[Xx][\s\-.]*[Aa][\s\-.]*[Mm][\s\-.]*[Ii][\s\-.]*[Nn][\s\-.]*[Aa][\s\-.]*[Tt][\s\-.]*[Ii][\s\-.]*[Oo][\s\-.]*[Nn]))|(?P<comment>(?P<by>[A-Z\W]+.*)(?:\:[\s\-.]+))*((?P<QA>((?P<Q>Q[\.]?)|(?P<A>A[\.]?)(?:[\s\·]*)))*)*((?:(BY\s+|By\s+))*(?P<name>(?P<prefix>[A-Z][A-Za-z]\.*)(?:\s+)(?P<last_name>[A-Z\W]+.*))\:$)*(?P<text>.*$))))|(^(?P<page>(?:Page\s+)*\d+))")
 PATTERN = re.compile(r"(?P<lined>((?P<line_indent>((?P<time>(?P<hr>(?:[0-1]?[0-9]|2[0-3]))\:(?P<min>[0-5][0-9])(?::(?P<sec>[0-5][0-9])))(?:[\s\·]+))*((?P<page_line>1[0-9]|2[0-5]|[1-9])(?:[\s\·]+|$)))((?P<exam>(?:[^QA]*E[\s\-.]*[Xx][\s\-.]*[Aa][\s\-.]*[Mm][\s\-.]*[Ii][\s\-.]*[Nn][\s\-.]*[Aa][\s\-.]*[Tt][\s\-.]*[Ii][\s\-.]*[Oo][\s\-.]*[Nn]))|(?P<comment>(?P<by>[A-Z\W]+.*)(?:\:[\s\-.]+))*((?P<QA>((?P<Q>Q[\.]?)|(?P<A>A[\.]?)(?:[\s\·]*)))*)*((?:(BY\s+|By\s+))*(?P<name>(?P<prefix>[A-Z][A-Za-z]\.*)(?:\s+)(?P<last_name>[A-Z\W]+.*))\:$)*(?P<text>.*$))))|(^Page\s+(?P<page>\d+)\b)")
 
+# Robust attorney-line detectors (case-insensitive)
+ATTORNEY_BY_RE = re.compile(
+    r"""(?ix)                                   # i: case-insensitive, x: verbose
+    ^\s*(?:\d{1,3}\s+)?                         # optional leading transcript line number
+    (?:
+        (?:EXAMINATION|FURTHER\s+EXAMINATION|REDIRECT|RECROSS|QUESTIONS)\s+BY\s+  # common lead-ins
+      | BY\s+                                                                       # or just "BY "
+    )
+    (?P<prefix>MR|MS|MRS|MISS|DR|ATTORNEY|COUNSEL)\.?   # title/role, period optional
+    \s+
+    (?P<last>[A-Z][A-Z'\-]+|[A-Z][a-zA-Z'\-]+)          # last name (caps or mixed, hyphen/apostrophe OK)
+    \s*:?\s*$                                           # trailing colon optional, then end
+    """
+)
+
+# (Optional) a looser variant if you ever see formats like "BY MR. JOHN WEISS:" and you want last token:
+ATTORNEY_BY_LAST_TOKEN_RE = re.compile(
+    r"""(?ix)
+    ^\s*(?:\d{1,3}\s+)?(?:\w+\s+)*BY\s+
+    (?P<prefix>MR|MS|MRS|MISS|DR|ATTORNEY|COUNSEL)\.?
+    \s+ (?P<last>[A-Z][A-Za-z'\-]+) (?:\s+[A-Z][A-Za-z'\-]+)* \s*:?\s*$
+    """
+)
+
+CONT_EXAM_RE = re.compile(
+    r"""(?ix)
+    ^\s*(?:\d{1,3}\s+)?                          # optional line number
+    (?:FURTHER|REDIRECT|RECROSS)\s+              # keywords for continuation
+    (?:EXAMINATION|QUESTIONS)?\s*                # optional EXAMINATION or QUESTIONS
+    BY\s+
+    (?P<prefix>MR|MS|MRS|MISS|DR|ATTORNEY|COUNSEL)\.?\s+
+    (?P<last>[A-Z][A-Za-z'\-]+)                  # last name (hyphen/apostrophe allowed)
+    \s*:?\s*$                                    # optional colon, then end
+    """
+)
+
 class DepoPattern(BaseModelPD):
     
     is_new_question: bool = Field(default=False)
@@ -49,22 +85,135 @@ class DepoPattern(BaseModelPD):
     def is_witness_comment(self):
         return self.comment and "witness" in self.comment.lower()
 
+    # @classmethod
+    # def from_str(cls, text: str) -> 'DepoPattern':
+    #     mat = PATTERN.match(text)
+    #     dp = cls()
+    #     if mat:
+    #         dp.indent = len(mat.group('line_indent')) if mat.group('line_indent') else 0
+    #         dp.is_new_question = mat.group("Q") is not None
+    #         dp.is_new_answer = mat.group("A") is not None
+    #         dp.is_exam_magic = (mat.group("exam") is not None
+    #                             and "continue" not in text.lower())
+    #         dp.attorney_prefix = mat.group("prefix")
+    #         dp.attorney_last_name = mat.group("last_name")
+    #         dp.is_comment = mat.group("comment") is not None
+    #         dp.comment = mat.group("comment")
+    #         dp.page_num = mat.group('page')
+    #         dp.name = mat.group('name')
+    #     return dp
+
+    # @classmethod
+    # def from_str(cls, text: str) -> 'DepoPattern':
+    #     dp = cls()
+
+    #     # First pass: your existing big pattern
+    #     mat = PATTERN.match(text)
+    #     if mat:
+    #         dp.indent = len(mat.group('line_indent')) if mat.group('line_indent') else 0
+    #         dp.is_new_question = mat.group("Q") is not None
+    #         dp.is_new_answer   = mat.group("A") is not None
+    #         dp.is_exam_magic   = (mat.group("exam") is not None and "continue" not in text.lower())
+    #         dp.attorney_prefix = mat.group("prefix")
+    #         dp.attorney_last_name = mat.group("last_name")
+    #         dp.is_comment = mat.group("comment") is not None
+    #         dp.comment = mat.group("comment")
+    #         dp.page_num = mat.group('page')
+    #         dp.name = mat.group('name')
+
+    #     # Second pass: robust attorney-line detection.
+    #     # Do this if we still don't have a name (or the big pattern missed it).
+    #     if not dp.attorney_last_name:
+    #         m = ATTORNEY_BY_RE.match(text) or ATTORNEY_BY_LAST_TOKEN_RE.match(text)
+    #         if m:
+    #             # Normalize prefix capitalization + period style
+    #             pref = m.group('prefix').upper()
+    #             prefix_map = {
+    #                 'MR': 'MR.', 'MS': 'MS.', 'MRS': 'MRS.', 'MISS': 'MISS',
+    #                 'DR': 'DR.', 'ATTORNEY': 'ATTORNEY', 'COUNSEL': 'COUNSEL'
+    #             }
+    #             dp.attorney_prefix = prefix_map.get(pref, pref.title())
+    #             dp.attorney_last_name = m.group('last').upper()  # store in consistent form
+    #             # Heuristic indent: count leading spaces before non-space (after optional line number)
+    #             # This keeps your contains_attorney(indent=...) logic useful.
+    #             # We don't rely on groups from PATTERN for this.
+    #             leading = re.match(r'^\s*(?:\d{1,3}\s+)?(?P<ws>\s*)', text)
+    #             dp.indent = len(leading.group('ws')) if leading else dp.indent
+    #             # Mark as a "comment-ish" control line if you want:
+    #             dp.is_comment = True
+
+    #     return dp
     @classmethod
     def from_str(cls, text: str) -> 'DepoPattern':
-        mat = PATTERN.match(text)
         dp = cls()
+
+        # -----------------------------
+        # 1) First pass: big master PATTERN
+        # -----------------------------
+        mat = PATTERN.match(text)
         if mat:
             dp.indent = len(mat.group('line_indent')) if mat.group('line_indent') else 0
             dp.is_new_question = mat.group("Q") is not None
-            dp.is_new_answer = mat.group("A") is not None
-            dp.is_exam_magic = (mat.group("exam") is not None
-                                and "continue" not in text.lower())
+            dp.is_new_answer   = mat.group("A") is not None
+            dp.is_exam_magic   = (mat.group("exam") is not None and "continue" not in text.lower())
             dp.attorney_prefix = mat.group("prefix")
             dp.attorney_last_name = mat.group("last_name")
             dp.is_comment = mat.group("comment") is not None
             dp.comment = mat.group("comment")
-            dp.page_num = mat.group('page')
+            dp.page_num = mat.group('page')  # keep as-is if you expect str; cast to int if you prefer
             dp.name = mat.group('name')
+
+        # Compute a fallback indent (works even when big pattern didn’t match)
+        # - strips optional leading transcript line number "^\s*\d{1,3}\s+"
+        # - then counts spaces before the first non-space
+        if dp.indent == 0:
+            lead = re.match(r'^\s*(?:\d{1,3}\s+)?(?P<ws>\s*)\S?', text)
+            if lead and lead.group('ws'):
+                dp.indent = len(lead.group('ws'))
+
+        # -----------------------------
+        # 2) Continuation exam detection
+        #    e.g. "FURTHER EXAMINATION BY MR. WEISS:"
+        #         "REDIRECT BY MS. SMITH:"
+        #         "RECROSS EXAMINATION BY COUNSEL JONES:"
+        # -----------------------------
+        if not dp.is_exam_magic or not dp.attorney_last_name:
+            cm = CONT_EXAM_RE.match(text)
+            if cm:
+                # Mark as an exam boundary (continuation) and attach same attorney context
+                dp.is_exam_magic = True
+                dp.is_comment = True
+                dp.comment = "continuation_exam"
+
+                pref = cm.group('prefix').upper()
+                # Normalize prefix capitalization/periods to match your downstream usage
+                prefix_map = {
+                    'MR': 'MR.', 'MS': 'MS.', 'MRS': 'MRS.', 'MISS': 'MISS',
+                    'DR': 'DR.', 'ATTORNEY': 'ATTORNEY', 'COUNSEL': 'COUNSEL'
+                }
+                dp.attorney_prefix = prefix_map.get(pref, pref.title())
+                dp.attorney_last_name = cm.group('last').upper()
+
+                # If big pattern didn’t provide indent, keep the fallback we computed above
+
+        # -----------------------------
+        # 3) Robust attorney-line detection (fallback)
+        #    Handles "BY MR. WEISS:" / "BY COUNSEL JONES:" lines that the big pattern missed
+        # -----------------------------
+        if not dp.attorney_last_name:
+            m = ATTORNEY_BY_RE.match(text) or ATTORNEY_BY_LAST_TOKEN_RE.match(text)
+            if m:
+                pref = m.group('prefix').upper()
+                prefix_map = {
+                    'MR': 'MR.', 'MS': 'MS.', 'MRS': 'MRS.', 'MISS': 'MISS',
+                    'DR': 'DR.', 'ATTORNEY': 'ATTORNEY', 'COUNSEL': 'COUNSEL'
+                }
+                dp.attorney_prefix = prefix_map.get(pref, pref.title())
+                dp.attorney_last_name = m.group('last').upper()
+                dp.is_comment = True  # treat as control/comment-style line (non-Q/A)
+
+                # If big pattern didn’t set indent, keep the fallback indent we computed above
+
         return dp
 
 
