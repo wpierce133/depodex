@@ -885,33 +885,54 @@ class TranscriptStats(BaseModelPD):
 
             if not ln.line_num:
                 return
-            qa_mat = QA_RE.match(ln.text)
-            
+            # qa_mat = QA_RE.match(ln.text)
+            qa_mat = ln.patterns
+            #print(ln.text)
 
-            if qa_mat:
-                #logger.debug(f"qa_mat found in {ln.text}")
-                logger.debug(f"Qs found={self.qs}, As found: {self.ans}")
+            if qa_mat.is_new_question:
+                if (len(self.pre_exam_qas) == 0 and self.q_enabled
+                        or self.qs > self.ans + 1):
+                    self.pre_exam_qas = [ln]
+                    self.qs = 1
+                    self.ans = 0
+                else:
+                    self.qs += 1
+                    self.pre_exam_qas.append(ln)
+                    self.q_enabled = True
+            if qa_mat.is_new_answer:
+                if self.q_enabled:
+                    self.q_enabled = False
+                    self.ans += 1
+                    self.pre_exam_qas.append(ln)
+                elif self.exam_found:
+                    self.q_enabled = False
 
-                if qa_mat.group('question'):
-                    if (len(self.pre_exam_qas) == 0 and self.q_enabled
-                            or self.qs > self.ans + 1):
-                        self.pre_exam_qas = [ln]
-                        self.qs = 1
-                        self.ans = 0
-                    else:
-                        self.qs += 1
-                        self.pre_exam_qas.append(ln)
-                        self.q_enabled = True
-
-                elif qa_mat.group('answer'):
-                    if self.q_enabled:
-                        self.q_enabled = False
-                        self.ans += 1
-                        self.pre_exam_qas.append(ln)
-                    elif self.exam_found:
-                        self.q_enabled = False
+            if qa_mat.is_new_question or qa_mat.is_new_answer:
                 if self.exam_found:
                     self.att_reg = ATTORNEY_RE
+            # if qa_mat:
+            #     #logger.debug(f"qa_mat found in {ln.text}")
+            #     logger.debug(f"Qs found={self.qs}, As found: {self.ans}")
+
+            #     if qa_mat.group('question'):
+            #         if (len(self.pre_exam_qas) == 0 and self.q_enabled
+            #                 or self.qs > self.ans + 1):
+            #             self.pre_exam_qas = [ln]
+            #             self.qs = 1
+            #             self.ans = 0
+            #         else:
+            #             self.qs += 1
+            #             self.pre_exam_qas.append(ln)
+            #             self.q_enabled = True
+
+                # elif qa_mat.group('answer'):
+                #     if self.q_enabled:
+                #         self.q_enabled = False
+                #         self.ans += 1
+                #         self.pre_exam_qas.append(ln)
+                #     elif self.exam_found:
+                #         self.q_enabled = False
+
             elif self.q_enabled and not self.exam_found:
                 self.pre_exam_qas.append(ln)
 

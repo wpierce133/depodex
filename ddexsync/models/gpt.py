@@ -31,6 +31,203 @@ from pydantic import (BaseModel, Field, PrivateAttr, ValidationError,
 OPENAI_CLIENT = AsyncClient(api_key=Config.OPENAI_API_KEY)
 
 
+import datetime as _dt
+import re as _re
+from typing import Any as _Any, Dict as _Dict, List as _List, Optional as _Opt
+
+_WS = _re.compile(r"\s+")
+_SUFSPLIT = _re.compile(r"^(?P<base>[^,]+)\s*,\s*(?P<suf>[\w\.]+)\s*$")
+
+_PARTY_TYPE_MAP = {
+    "plaintiff": "plaintiff",
+    "defendant": "defendant",
+    "third party plaintiff": "third-party-plaintiff",
+    "third-party plaintiff": "third-party-plaintiff",
+    "third party defendant": "third-party-defendant",
+    "third-party defendant": "third-party-defendant",
+    "counter plaintiff": "counter-plaintiff",
+    "counter-plaintiff": "counter-plaintiff",
+    "counter defendant": "counter-defendant",
+    "counter-defendant": "counter-defendant",
+    "cross plaintiff": "cross-plaintiff",
+    "cross-plaintiff": "cross-plaintiff",
+    "cross defendant": "cross-defendant",
+    "cross-defendant": "cross-defendant",
+    "amicus curiae": "amicus-curiae",
+    "amicus-curiae": "amicus-curiae",
+    "intervener": "intervener",
+    "non party": "non-party",
+    "non-party": "non-party",
+    "petitioner": "petitioner",
+    "respondent": "respondent",
+    "appellant": "appellant",
+    "appellee": "appellee",
+    "guardian ad litem": "guardian-ad-litem",
+    "guardian-ad-litem": "guardian-ad-litem",
+}
+
+
+def _s(x: _Any) -> str:
+    """Stringify any value; join iterables with comma-space."""
+    if x is None:
+        return ""
+    if isinstance(x, (list, tuple, set)):
+        return ", ".join(_s(i) for i in x if i is not None)
+    return str(x)
+
+
+def _split_suffix(last: str) -> tuple[str, _Opt[str]]:
+    """Split 'Pezzes, Jr.' -> ('Pezzes', 'Jr')."""
+    m = _SUFSPLIT.match(last.strip())
+    if not m:
+        return last.strip(), None
+    return m.group("base").strip(), m.group("suf").strip().rstrip(".")
+
+
+def _norm_party_type(t: _Any) -> _Opt[str]:
+    if t is None:
+        return None
+    s = _s(t).strip().lower().replace("/", " ").replace("_", " ")
+    s = _WS.sub(" ", s)
+    return _PARTY_TYPE_MAP.get(s)
+
+
+def _parse_date(x: _Any) -> _Opt[str]:
+    s = _s(x).strip()
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y"):
+        try:
+            return _dt.datetime.strptime(s, fmt).date().isoformat()
+        except Exception:
+            pass
+    return None
+
+
+def _ensure_list(v: _Any) -> _List[_Any]:
+    if v is None:
+        return []
+    return v if isinstance(v, list) else [v]
+
+
+def _guess_person_org(identity: _Any) -> _Opt[str]:
+    if isinstance(identity, dict):
+        if "first_name" in identity or "last_name" in identity:
+            return "person"
+        if "name" in identity:
+            return "organization"
+    if isinstance(identity, str):
+        return "organization" if " " in identity or "," in identity else "person"
+    return None
+
+
+def _norm_person(d: _Dict[str, _Any]) -> _Dict[str, _Any]:
+    out = dict(d)
+    last = out.get("last_name")
+    if isinstance(last, str) and "," in last:
+        base, suf = _split_suffix(last)
+        out["last_name"] = base
+        if suf and not out.get("suffix"):
+            out["suffix"] = suf
+    for k in ("first_name", "middle_name", "last_name", "suffix", "salutation"):
+        if out.get(k) is not None:
+            out[k] = _s(out[k]).strip().title()
+    return out
+
+
+def _norm_org(d: _Dict[str, _Any]) -> _Dict[str, _Any]:
+    out = dict(d)
+    if not out.get("name") and isinstance(d, str):
+        out["name"] = d
+    if not out.get("abbrev_name"):
+        out["abbrev_name"] = out.get("name")
+    return out
+
+
+def _norm_party(p: _Any) -> _Opt[dict]:
+    if not isinstance(p, dict):
+        return None
+
+    person_org = p.get("person_org")
+    identity = p.get("identity")
+    ptype = _norm_party_type(p.get("type")) or "defendant"
+
+    if isinstance(identity, str):
+        identity = {"name": identity}
+
+    if not person_org:
+        person_org = _guess_person_org(identity) or "organization"
+
+    if person_org == "person":
+        if isinstance(identity, dict) and "name" in identity and not identity.get(
+                "first_name"):
+            nm = identity.get("name", "").strip()
+            suf = None
+            if "," in nm:
+                nm, suf = _split_suffix(nm)
+            prts = nm.split()
+            if len(prts) >= 2:
+                identity = {"first_name": prts[0], "last_name": prts[-1]}
+                if suf:
+                    identity["suffix"] = suf
+        identity = _norm_person(identity or {})
+    else:
+        if isinstance(identity, dict) and (
+                identity.get("first_name") or identity.get("last_name")):
+            full = " ".join(i for i in [
+                identity.get("first_name"),
+                identity.get("middle_name"),
+                identity.get("last_name")] if i)
+            identity = {"name": full}
+        identity = _norm_org(identity or {})
+
+    return {"person_org": person_org, "identity": identity, "type": ptype}
+
+
+def _norm_attorney(a: _Any) -> _Opt[dict]:
+    if not isinstance(a, dict):
+        return None
+    out = _norm_person(a)
+    for k in ("firm_name", "address", "email"):
+        if k in out:
+            out[k] = _s(out[k]).strip() or None
+    cr = _ensure_list(out.get("client_representation"))
+    out["client_representation"] = [pp for p in cr if (pp := _norm_party(p))]
+    return out
+
+
+def _norm_deponent(d: _Any) -> _Opt[dict]:
+    if not isinstance(d, dict):
+        return None
+    out = _norm_person(d)
+    if "depo_date" in out:
+        iso = _parse_date(out["depo_date"])
+        if iso:
+            out["depo_date"] = iso
+    return out
+
+
+def _norm_case(c: _Any) -> _Opt[dict]:
+    if not isinstance(c, dict):
+        return None
+    out = dict(c)
+    for k in ("name", "abbrev_name", "state", "court", "case_ref"):
+        if k in out:
+            out[k] = _s(out[k]).strip() or None
+    return out
+
+
+def preclean_case_info(obj: _Dict[str, _Any]) -> _Dict[str, _Any]:
+    """Normalize raw GPT JSON -> CaseInfoPD-like dict."""
+    data = dict(obj)
+    data["schema_type"] = "case_info"
+    data["case"] = _norm_case(data.get("case") or {}) or {}
+    parties = _ensure_list(data.get("parties"))
+    data["parties"] = [pp for p in parties if (pp := _norm_party(p))]
+    data["deponent"] = _norm_deponent(data.get("deponent") or {}) or {}
+    atts = _ensure_list(data.get("attorneys"))
+    data["attorneys"] = [aa for a in atts if (aa := _norm_attorney(a))]
+    return data
+
+
 class ErrorMessage(BaseModel):
     """Model for detailed error messages."""
 
@@ -1008,65 +1205,142 @@ class DDResponse(BaseModelPD):
         """Create a DDResponse from a ChatCompletion."""
         return cls(gpt=GPTResponse.from_completion(completion))
 
+    # @staticmethod
+    # def load_data(completion: ChatCompletion, depo_hash: str) -> 'DDResponse':
+    #     """Load the data from the GPTResponse.
+
+    #     This method loads all Depodex related requests and populates the
+    #     DDResponse object with the data. The DDResponse will have the validated
+    #     CaseInfoPD, ExecSummaryPD, or SummaryPD object as the data attribute.
+    #     """
+    #     logger.debug("load_data: loading model data.")
+
+    #     inst = DDResponse.from_completion(completion)
+    #     inst.content = completion.choices[0].message.content
+
+    #     inst.depo_hash = depo_hash
+    #     data = load_model_data(completion)
+
+    #     if isinstance(data, ErrorMessage):
+    #         inst.errors.append(data)
+    #         return inst
+
+    #     inst.resp_type = get_resp_type(data)
+
+    #     if isinstance(inst.resp_type, ErrorMessage):
+    #         logger.error(inst.resp_type.model_dump_json())
+    #         inst.errors.append(inst.resp_type)
+    #         return inst
+
+    #     mod = {
+    #         "case_info": CaseInfoPD,
+    #         "summary": SummaryPD,
+    #         "exec_summary": ExecSummaryPD}
+    #     model = mod.get(inst.resp_type)
+    #     if model is None:
+    #         error = ErrorMessage(
+    #             loc=["schema_type"],
+    #             msg=("Unknown schema_type. Please follow schema in the system "
+    #                  "instructions."),
+    #             type="InvalidSchemaType",
+    #             input=f"{inst.content[0:100]}..."
+    #         )
+    #         inst.errors.append(error)
+    #         logger.error(error.model_dump_json())
+    #     try:
+    #         logger.debug(f"load_data: validating model. {model}")
+    #         inst.data = model.model_validate(data)
+    #         return inst
+
+    #     except ValidationError as e:
+    #         print(data)
+    #         for err in e.errors():
+    #             error = ErrorMessage(
+    #                 loc=err["loc"],
+    #                 msg=err["msg"],
+    #                 type=err["type"],
+    #                 input=data.get(err["loc"][0], None)
+    #             )
+    #             inst.errors.append(error)
+    #             logger.error(error.model_dump_json())
+
+    #         return inst
+
     @staticmethod
     def load_data(completion: ChatCompletion, depo_hash: str) -> 'DDResponse':
-        """Load the data from the GPTResponse.
+        """Load GPT response data and validate against schema.
 
-        This method loads all Depodex related requests and populates the
-        DDResponse object with the data. The DDResponse will have the validated
-        CaseInfoPD, ExecSummaryPD, or SummaryPD object as the data attribute.
+        Handles 'case_info', 'summary', and 'exec_summary' schema types.
+        Applies pre-cleaning for case_info before validation to fix
+        GPT structure issues (compound enums, nested lists, etc.).
         """
-        logger.debug("load_data: loading model data.")
+        logger.debug("load_data: starting JSON extraction and validation.")
 
         inst = DDResponse.from_completion(completion)
         inst.content = completion.choices[0].message.content
-
         inst.depo_hash = depo_hash
-        data = load_model_data(completion)
 
+        # --- Step 1: Parse JSON from completion ---
+        data = load_model_data(completion)
         if isinstance(data, ErrorMessage):
             inst.errors.append(data)
             return inst
 
+        # --- Step 2: Determine schema_type ---
         inst.resp_type = get_resp_type(data)
-
         if isinstance(inst.resp_type, ErrorMessage):
             logger.error(inst.resp_type.model_dump_json())
             inst.errors.append(inst.resp_type)
             return inst
 
+        # --- Step 3: Map schema_type to model ---
         mod = {
             "case_info": CaseInfoPD,
             "summary": SummaryPD,
-            "exec_summary": ExecSummaryPD}
+            "exec_summary": ExecSummaryPD
+        }
         model = mod.get(inst.resp_type)
+
         if model is None:
-            error = ErrorMessage(
+            err = ErrorMessage(
                 loc=["schema_type"],
-                msg=("Unknown schema_type. Please follow schema in the system "
-                     "instructions."),
+                msg=("Unknown schema_type. Please follow schema "
+                     "in the system instructions."),
                 type="InvalidSchemaType",
-                input=f"{inst.content[0:100]}..."
+                input=f"{inst.content[:100]}..."
             )
-            inst.errors.append(error)
-            logger.error(error.model_dump_json())
+            inst.errors.append(err)
+            logger.error(err.model_dump_json())
+            return inst
+
         try:
-            logger.debug(f"load_data: validating model. {model}")
+            logger.debug(f"load_data: validating model for {inst.resp_type}")
+
+            # --- Step 4: Apply cleaner for CaseInfoPD before validation ---
+            if inst.resp_type == "case_info":
+                logger.debug("Applying preclean_case_info() before validation.")
+                data = preclean_case_info(data)
+
+            # --- Step 5: Validate data into Pydantic model ---
             inst.data = model.model_validate(data)
+            logger.debug("load_data: validation successful.")
             return inst
 
         except ValidationError as e:
-            print(data)
+            # --- Step 6: Collect validation errors into ErrorMessage list ---
+            logger.warning(f"ValidationError in {inst.resp_type}: {e}")
+            print(data)  # Optional debug output, safe to remove
             for err in e.errors():
-                error = ErrorMessage(
+                # Extract value safely, fallback if missing
+                bad_key = err["loc"][0] if err["loc"] else None
+                bad_val = data.get(bad_key, None) if isinstance(data, dict) else None
+                inst.errors.append(ErrorMessage(
                     loc=err["loc"],
                     msg=err["msg"],
                     type=err["type"],
-                    input=data.get(err["loc"][0], None)
-                )
-                inst.errors.append(error)
-                logger.error(error.model_dump_json())
-
+                    input=bad_val
+                ))
+                logger.error(inst.errors[-1].model_dump_json())
             return inst
 
     def save_to_jsonl(self, file_path: Union[str, Path]):
